@@ -81,6 +81,32 @@ const getScrapedArticles = async (req, res) => {
   }
 };
 
+const ATLAS_SEARCH_INDEX = process.env.ATLAS_SEARCH_INDEX || "news_search";
+
+/**
+ * Helper: buildReadyNewsFilter
+ * Motive: Builds the shared MongoDB filter for ready-to-display news articles
+ * with an optional category constraint.
+ */
+function buildReadyNewsFilter(category) {
+  const filter = {
+    $or: [
+      { processingStatus: { $in: ["analyzed", "bias_analyzed"] } },
+      {
+        articleOrigin: "pdf_upload",
+        summary: { $exists: true, $ne: "" },
+        bias: { $exists: true, $ne: null },
+      },
+    ],
+  };
+
+  if (category) {
+    filter.category = category;
+  }
+
+  return filter;
+}
+
 /**
  * Controller: getNewsArticles
  * Motive: Retrieves ready-to-display news articles (either NLP & bias analyzed or verified PDF uploads),
@@ -99,25 +125,7 @@ const getNewsArticles = async (req, res) => {
     const requestedLimit = Number.parseInt(req.query.limit, 10);
     //Checks whether the article has been processed (analyzed and bias analyzed) or 
     // not or if the article is from pdf upload and has summary and bias
-    const query = {     
-      // filter/condition object that tells MongoDB which documents to find.
-      $or: [
-        { processingStatus: { $in: ["analyzed", "bias_analyzed"] } },
-        {
-          articleOrigin: "pdf_upload",
-          summary: { $exists: true, $ne: "" }, // checks if the summary exists and is not empty
-          bias: { $exists: true, $ne: null },  // checks if the bias exists and is not null
-        },
-      ],
-    };
-
-    if (category) {
-      query.category = category;    
-      //query is a JavaScript object, you can 
-      // add a new property to it even though it was declared with const.
-      //So query.category simply means:
-      // Access or create the category property inside the query object.
-    }
+    const query = buildReadyNewsFilter(category);
 
     let articleQuery = Article.find(query).sort({ createdAt: -1, publishedAt: -1 }); //newest first
 
@@ -136,6 +144,67 @@ const getNewsArticles = async (req, res) => {
   //Article.find(query) creates a Mongoose Query object, which is not executed immediately. 
   // When we use await, the query is executed against MongoDB, and the variable receives the resulting documents. 
   // So await Article.find(query).sort(...) directly gives us the matching articles as an array.
+};
+
+/**
+ * Controller: searchNewsArticles
+ * Motive: Searches ready-to-display news articles via MongoDB Atlas Search ($search)
+ * across title (boosted) and summary, with optional category and limit filters.
+ */
+const searchNewsArticles = async (req, res) => {
+  try {
+    const searchTerm = String(req.query.q || "").trim();
+    if (!searchTerm) {
+      return res.status(400).json({ error: "Search query 'q' is required" });
+    }
+
+    const category =
+      req.query.category && req.query.category !== "all"
+        ? req.query.category
+        : undefined;
+
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit =
+      Number.isFinite(requestedLimit) && requestedLimit > 0
+        ? Math.min(requestedLimit, 50)
+        : 20;
+
+    const articles = await Article.aggregate([
+      {
+        $search: {
+          index: ATLAS_SEARCH_INDEX,
+          compound: {
+            should: [
+              {
+                text: {
+                  query: searchTerm,
+                  path: "title",
+                  matchCriteria: "all",
+                  score: { boost: { value: 3 } },
+                },
+              },
+              {
+                text: {
+                  query: searchTerm,
+                  path: "summary",
+                  matchCriteria: "all",
+                },
+              },
+            ],
+            minimumShouldMatch: 1,
+          },
+        },
+      },
+      { $match: buildReadyNewsFilter(category) },
+      { $limit: limit },
+      { $project: { rawContent: 0 } },
+    ]);
+
+    res.status(200).json(articles);
+  } catch (error) {
+    console.error("Error in searchNewsArticles:", error.message);
+    res.status(500).json({ error: error.message });
+  }
 };
 
 /**
@@ -597,6 +666,7 @@ module.exports = {
   getAllArticles,
   getScrapedArticles,
   getNewsArticles,
+  searchNewsArticles,
   getCategoryBiasAnalytics,
   getBiasSummaryAnalytics,
   getRecommendedArticles,

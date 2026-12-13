@@ -1,10 +1,11 @@
 const express = require("express");
 const { ingestArticles } = require("../services/rssIngestionService");
-const { getNewsArticles, getClusterArticles } = require("../controllers/articleController");
+const { getNewsArticles, getClusterArticles, searchNewsArticles } = require("../controllers/articleController");
 
 const router = express.Router();
 
 router.get("/", getNewsArticles);
+router.get("/search", searchNewsArticles);
 
 router.get("/cluster/:clusterId", getClusterArticles);
 
